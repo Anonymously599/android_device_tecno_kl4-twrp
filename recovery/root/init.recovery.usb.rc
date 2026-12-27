@@ -32,6 +32,8 @@ on init
 
 on boot
     setprop sys.usb.configfs 1
+    setprop persist.sys.usb.config adb
+    setprop sys.usb.config adb
     start adbd
     start usb_udc_watch
 

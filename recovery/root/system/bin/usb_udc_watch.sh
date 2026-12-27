@@ -1,6 +1,6 @@
 #!/system/bin/sh
 UDC=""
-for _i in 1 2 3 4 5 6 7 8 9 10; do
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     for d in /sys/class/udc/*; do
         if [ -e "$d" ]; then
             UDC=$(basename "$d")
@@ -13,8 +13,15 @@ done
 
 [ -z "$UDC" ] && exit 0
 setprop sys.usb.controller "$UDC"
+setprop sys.usb.configfs 1
 
-for _i in 1 2 3 4 5 6 7 8 9 10; do
+# Ensure adbd is running
+if [ "$(getprop init.svc.adbd)" != "running" ]; then
+    setprop sys.usb.config adb
+    start adbd
+fi
+
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     sleep 1
     CUR=$(cat /config/usb_gadget/g1/UDC 2>/dev/null)
     if [ -n "$CUR" ] && [ "$CUR" != "none" ]; then

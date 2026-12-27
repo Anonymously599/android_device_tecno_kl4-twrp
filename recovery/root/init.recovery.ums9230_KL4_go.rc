@@ -7,6 +7,8 @@ on fs
     setprop crypto.ready 1
 
 on boot
+    insmod /lib/modules/kts_sync.ko
+    insmod /lib/modules/adaptive-ts.ko
     insmod /lib/modules/omnivision_td4160.ko
     insmod /lib/modules/chipone_icnl99xx.ko
     start boot-hal-1-2
