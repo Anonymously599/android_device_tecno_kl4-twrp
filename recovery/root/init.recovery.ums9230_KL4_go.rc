@@ -7,6 +7,8 @@ on fs
     setprop crypto.ready 1
 
 on boot
+    insmod /lib/modules/omnivision_td4160.ko
+    insmod /lib/modules/chipone_icnl99xx.ko
     start boot-hal-1-2
     start vendor.sprd.boot-hal-1-2
     start health-hal-2-1

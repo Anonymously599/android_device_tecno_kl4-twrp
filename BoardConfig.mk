@@ -144,8 +144,8 @@ TW_DEFAULT_BRIGHTNESS := 4095
 TW_NO_SCREEN_BLANK := true
 TW_CUSTOM_CPU_TEMP_PATH := "/sys/class/thermal/thermal_zone1/temp"
 TW_CUSTOM_BATTERY_PATH := /sys/devices/platform/charger-manager/power_supply/battery
-TW_Y_OFFSET := 45
-TW_H_OFFSET := -45
+TW_Y_OFFSET := 85
+TW_H_OFFSET := -85
 
 TW_INCLUDE_REPACKTOOLS := true
 TW_INCLUDE_NTFS_3G := true
