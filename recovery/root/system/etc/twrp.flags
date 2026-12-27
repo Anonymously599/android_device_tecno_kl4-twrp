@@ -1,0 +1,52 @@
+# KL4 twrp.flags
+
+/boot              emmc      /dev/block/by-name/boot              flags=display="Boot";slotselect;backup=1;flashimg=1
+/vendor_boot       emmc      /dev/block/by-name/vendor_boot       flags=display="Vendor Boot";slotselect;backup=1;flashimg=1
+/dtbo              emmc      /dev/block/by-name/dtbo              flags=display="DTBO";slotselect;backup=1;flashimg=1
+
+/vbmeta            emmc      /dev/block/by-name/vbmeta            flags=display="VBMeta";slotselect;backup=1;flashimg=1
+/vbmeta_system     emmc      /dev/block/by-name/vbmeta_system     flags=display="VBMeta System";slotselect;backup=1;flashimg=1
+/vbmeta_vendor     emmc      /dev/block/by-name/vbmeta_vendor     flags=display="VBMeta Vendor";slotselect;backup=1;flashimg=1
+/vbmeta_product    emmc      /dev/block/by-name/vbmeta_product    flags=display="VBMeta Product";slotselect;backup=1;flashimg=1
+/vbmeta_system_ext emmc      /dev/block/by-name/vbmeta_system_ext flags=display="VBMeta System_EXT";slotselect;backup=1;flashimg=1
+/vbmeta_odm        emmc      /dev/block/by-name/vbmeta_odm        flags=display="VBMeta ODM";slotselect;backup=1;flashimg=1
+
+/super             emmc      /dev/block/by-name/super             flags=display="Super";backup=1;flashimg=1
+
+/persist_image     emmc      /dev/block/by-name/persist           flags=display="Persist";backup=1;flashimg=1
+/misc              emmc      /dev/block/by-name/misc              flags=display="Misc";backup=1
+/miscdata          emmc      /dev/block/by-name/miscdata          flags=display="Miscdata";backup=1
+/logo              emmc      /dev/block/by-name/logo              flags=display="Boot Logo";slotselect;backup=1;flashimg=1
+/fbootlogo         emmc      /dev/block/by-name/fbootlogo         flags=display="Fastboot Logo";backup=1;flashimg=1
+/prodnv            ext4      /dev/block/by-name/prodnv            flags=display="ProdNV";backup=1
+
+/spl               emmc      /dev/block/mmcblk0boot0              flags=display="SPL";slotselect;backup=1;flashimg=1
+/uboot             emmc      /dev/block/by-name/uboot             flags=display="uBoot";slotselect;backup=1;flashimg=1
+/sml               emmc      /dev/block/by-name/sml               flags=display="SML";slotselect;backup=1;flashimg=1
+/tos               emmc      /dev/block/by-name/trustos           flags=display="TrustOS";slotselect;backup=1;flashimg=1
+/teecfg            emmc      /dev/block/by-name/teecfg            flags=display="TEE Config";slotselect;backup=1;flashimg=1
+/pm_sys            emmc      /dev/block/by-name/pm_sys            flags=display="PM Sys";slotselect;backup=1;flashimg=1
+
+/l_modem           emmc      /dev/block/by-name/l_modem           flags=display="LTE Modem";slotselect;backup=1
+/l_ldsp            emmc      /dev/block/by-name/l_ldsp            flags=display="LTE LDSP";slotselect;backup=1
+/l_gdsp            emmc      /dev/block/by-name/l_gdsp            flags=display="LTE GDSP";slotselect;backup=1
+/l_agdsp           emmc      /dev/block/by-name/l_agdsp           flags=display="LTE AGDSP";slotselect;backup=1
+/l_cdsp            emmc      /dev/block/by-name/l_cdsp            flags=display="LTE CDSP";slotselect;backup=1
+/l_deltanv         emmc      /dev/block/by-name/l_deltanv         flags=display="LTE DeltaNV";slotselect;backup=1
+/l_fixnv1          emmc      /dev/block/by-name/l_fixnv1          flags=display="LTE FixNV1";backup=1
+/l_fixnv2          emmc      /dev/block/by-name/l_fixnv2          flags=display="LTE FixNV2";backup=1
+/l_runtimenv1      emmc      /dev/block/by-name/l_runtimenv1      flags=display="LTE RuntimeNV1";backup=1
+/l_runtimenv2      emmc      /dev/block/by-name/l_runtimenv2      flags=display="LTE RuntimeNV2";backup=1
+/wcnmodem          emmc      /dev/block/by-name/wcnmodem          flags=display="WCN Modem";slotselect;backup=1
+/gnssmodem         emmc      /dev/block/by-name/gnssmodem         flags=display="GNSS Modem";slotselect;backup=1
+
+/system_image      emmc      /dev/block/mapper/system             flags=display="System Image";logical;backup=1;flashimg=1
+/system_ext_image  emmc      /dev/block/mapper/system_ext         flags=display="System_EXT Image";logical;backup=1;flashimg=1
+/vendor_image      emmc      /dev/block/mapper/vendor             flags=display="Vendor Image";logical;backup=1;flashimg=1
+/product_image     emmc      /dev/block/mapper/product            flags=display="Product Image";logical;backup=1;flashimg=1
+/odm_image         emmc      /dev/block/mapper/odm                flags=display="ODM Image";logical;backup=1;flashimg=1
+/vendor_dlkm_image emmc      /dev/block/mapper/vendor_dlkm        flags=display="Vendor_DLKM Image";logical;backup=1;flashimg=1
+/system_dlkm_image emmc      /dev/block/mapper/system_dlkm        flags=display="System_DLKM Image";logical;backup=1;flashimg=1
+
+/external_sd       vfat      /dev/block/mmcblk1p1  /dev/block/mmcblk1  flags=display="MicroSD Card";storage;wipeingui;removable
+/usb_otg           auto      /dev/block/sda1       /dev/block/sda      flags=display="USB-OTG";storage;wipeingui;removable
