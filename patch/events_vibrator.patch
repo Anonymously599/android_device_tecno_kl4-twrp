@@ -1,5 +1,5 @@
 diff --git a/minuitwrp/events.cpp b/minuitwrp/events.cpp
-index e497df6..891b2e3 100644
+index e497df6..0e229d4 100644
 --- a/minuitwrp/events.cpp
 +++ b/minuitwrp/events.cpp
 @@ -61,8 +61,10 @@ static std::atomic_int vib_on_count = 0;
@@ -15,7 +15,7 @@ index e497df6..891b2e3 100644
  
  #ifndef SYN_REPORT
  #define SYN_REPORT          0x00
-@@ -147,6 +149,48 @@ int write_to_file(const std::string& fn, const std::string& line) {
+@@ -147,6 +149,50 @@ int write_to_file(const std::string& fn, const std::string& line) {
  
  #ifndef TW_NO_HAPTICS
  #ifndef TW_HAPTICS_TSPDRV
@@ -42,15 +42,17 @@ index e497df6..891b2e3 100644
 +    }
 +    if (ff_fd < 0) return -1;
 +
++    static int ff_effect_id = -1;
 +    struct ff_effect effect;
 +    memset(&effect, 0, sizeof(effect));
 +    effect.type = FF_RUMBLE;
-+    effect.id = -1;
++    effect.id = ff_effect_id;
 +    effect.u.rumble.strong_magnitude = 0xffff;
 +    effect.u.rumble.weak_magnitude = 0xffff;
 +    effect.replay.length = (uint16_t)(timeout_ms > 0 ? timeout_ms : 50);
 +    effect.replay.delay = 0;
 +    if (ioctl(ff_fd, EVIOCSFF, &effect) < 0) return -1;
++    ff_effect_id = effect.id;
 +
 +    struct input_event play;
 +    memset(&play, 0, sizeof(play));
@@ -64,7 +66,7 @@ index e497df6..891b2e3 100644
  int vibrate(int timeout_ms)
  {
      if (timeout_ms > 10000) timeout_ms = 1000;
-@@ -185,6 +229,11 @@ int vibrate(int timeout_ms)
+@@ -185,6 +231,11 @@ int vibrate(int timeout_ms)
      if (std::ifstream(LEDS_HAPTICS_ACTIVATE_FILE).good()) {
          write_to_file(LEDS_HAPTICS_DURATION_FILE, tout);
          write_to_file(LEDS_HAPTICS_ACTIVATE_FILE, "1");

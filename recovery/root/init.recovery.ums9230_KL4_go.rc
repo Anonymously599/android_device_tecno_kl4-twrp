@@ -22,21 +22,21 @@ on property:hwservicemanager.ready=true
     start vendor.keymint-unisoc-2.0
     start vendor.gatekeeper-1-0
 
-service set-keymint-os-version /system/bin/resetprop ro.build.version.release 14
+service set-keymint-os-version /system/bin/resetprop ro.build.version.release 17
     user root
     group root
     disabled
     oneshot
     seclabel u:r:recovery:s0
 
-service set-keymint-os-patch /system/bin/resetprop ro.build.version.security_patch 2026-05-01
+service set-keymint-os-patch /system/bin/resetprop ro.build.version.security_patch 2026-08-01
     user root
     group root
     disabled
     oneshot
     seclabel u:r:recovery:s0
 
-service set-keymint-vendor-patch /system/bin/resetprop ro.vendor.build.security_patch 2025-09-05
+service set-keymint-vendor-patch /system/bin/resetprop ro.vendor.build.security_patch 2026-01-05
     user root
     group root
     disabled
