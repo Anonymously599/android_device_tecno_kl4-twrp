@@ -25,14 +25,14 @@ service set-keymint-os-version /system/bin/resetprop ro.build.version.release 14
     oneshot
     seclabel u:r:recovery:s0
 
-service set-keymint-os-patch /system/bin/resetprop ro.build.version.security_patch 2026-08-01
+service set-keymint-os-patch /system/bin/resetprop ro.build.version.security_patch 2026-05-01
     user root
     group root
     disabled
     oneshot
     seclabel u:r:recovery:s0
 
-service set-keymint-vendor-patch /system/bin/resetprop ro.vendor.build.security_patch 2026-01-05
+service set-keymint-vendor-patch /system/bin/resetprop ro.vendor.build.security_patch 2025-09-05
     user root
     group root
     disabled

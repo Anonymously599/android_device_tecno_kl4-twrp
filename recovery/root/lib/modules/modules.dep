@@ -162,9 +162,3 @@
 /lib/modules/ir-spi.ko:
 /lib/modules/sprd_sip_svc.ko:
 /lib/modules/sprd_iq.ko: /lib/modules/usb_f_vser.ko /lib/modules/sipc-core.ko /lib/modules/sprd_pdbg.ko /lib/modules/sprd_systimer.ko /lib/modules/sprd_sip_svc.ko /lib/modules/unisoc-mailbox.ko /lib/modules/sprd_power_manager.ko /lib/modules/sysdump.ko
-/vendor/lib/modules/nvt_nt36xxx_spi_ts.ko: /vendor/lib/modules/trusty-tui.ko
-/vendor/lib/modules/kts_sync.ko:
-/vendor/lib/modules/focaltech_ft8756_spi_ts.ko: /vendor/lib/modules/trusty-tui.ko
-/vendor/lib/modules/adaptive-ts.ko: /vendor/lib/modules/sprd-drm.ko /vendor/lib/modules/apsys-dvfs.ko /vendor/lib/modules/tran-bias.ko /vendor/lib/modules/tran_hwinfo.ko /vendor/lib/modules/sprd-gsp.ko /vendor/lib/modules/unisoc-iommu.ko
-/vendor/lib/modules/omnivision_td4160.ko: /vendor/lib/modules/adaptive-ts.ko /vendor/lib/modules/sprd-drm.ko /vendor/lib/modules/apsys-dvfs.ko /vendor/lib/modules/tran-bias.ko /vendor/lib/modules/tran_hwinfo.ko /vendor/lib/modules/sprd-gsp.ko /vendor/lib/modules/unisoc-iommu.ko
-/vendor/lib/modules/chipone_icnl99xx.ko: /vendor/lib/modules/adaptive-ts.ko /vendor/lib/modules/sprd-drm.ko /vendor/lib/modules/apsys-dvfs.ko /vendor/lib/modules/tran-bias.ko /vendor/lib/modules/tran_hwinfo.ko /vendor/lib/modules/sprd-gsp.ko /vendor/lib/modules/unisoc-iommu.ko
