@@ -10,7 +10,7 @@ git clone --depth=1 https://github.com/KSN2redawew/android_device_tecno_kl4-twrp
 ```
 
 Apply patches (if needed):
-- DRM patch for `bootable/recovery/minuitwrp/graphics_drm.cpp`
+- `git -C bootable/recovery apply ../../device/tecno/KL4/patch/graphics_drm.patch`
 - `git -C bootable/recovery apply ../../device/tecno/KL4/patch/events_vibrator.patch`
 
 ```shell
