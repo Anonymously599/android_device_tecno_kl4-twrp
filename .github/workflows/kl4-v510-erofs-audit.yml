@@ -1,1 +1,217 @@
+name: KL4 V510 EROFS module audit
 
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Extract and compare stock modules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out the TWRP device tree
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Firmware images stay in a separate private repository.
+      # Add a repository secret named KL4_FIRMWARE_READ_TOKEN.
+      # Its token only needs read access to Anonymously599/KL4-V510-Firmware.
+      - name: Check out private V510 images
+        uses: actions/checkout@v7
+        with:
+          repository: Anonymously599/KL4-V510-Firmware
+          token: ${{ secrets.KL4_FIRMWARE_READ_TOKEN }}
+          path: firmware
+          persist-credentials: false
+
+      - name: Install EROFS and module-inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes erofs-utils kmod
+          fsck.erofs --version
+          modinfo --version
+
+      - name: Verify V510 image hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cat > "$RUNNER_TEMP/V510.sha256" <<'EOF'
+          AF691D25FA1D5440A9017C513148170FF3A82D30FCD385FF65E9DE766CF5E170  vendor_dlkm_a.img
+          2D2D6AB672DEB0AF2693BB024C253BBD5DFD3BA85BE7CBB3D1E96AEECC061040  vendor_dlkm_b.img
+          1E9029F51B746CCA510F2A4FB232EF1C094CE653D1AB8D4214F4C7F3985E2192  system_dlkm_a.img
+          EOF
+
+          cd firmware
+          sha256sum --check "$RUNNER_TEMP/V510.sha256"
+
+      - name: Extract EROFS partitions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          output="$RUNNER_TEMP/kl4-v510-audit"
+          mkdir -p "$output/extracted"
+
+          for partition in vendor_dlkm_a vendor_dlkm_b system_dlkm_a; do
+            mkdir -p "$output/extracted/$partition"
+            fsck.erofs \
+              --extract="$output/extracted/$partition" \
+              "firmware/$partition.img"
+          done
+
+      - name: Inventory and compare modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p audit
+
+          python3 - <<'PY'
+          import csv
+          import hashlib
+          import os
+          import subprocess
+          from pathlib import Path
+
+          extracted = Path(os.environ["RUNNER_TEMP"]) / "kl4-v510-audit" / "extracted"
+          roots = {
+              "vendor_dlkm_a": extracted / "vendor_dlkm_a",
+              "vendor_dlkm_b": extracted / "vendor_dlkm_b",
+              "system_dlkm_a": extracted / "system_dlkm_a",
+              "twrp_device_tree": Path("recovery/root/lib/modules"),
+          }
+          suffixes = (".ko", ".ko.xz", ".ko.gz", ".ko.zst")
+
+          def module_info(path):
+              digest = hashlib.sha256()
+              with path.open("rb") as stream:
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                      digest.update(chunk)
+
+              result = subprocess.run(
+                  ["modinfo", "-F", "vermagic", str(path)],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              return digest.hexdigest().upper(), result.stdout.strip()
+
+          records = []
+          for source, root in roots.items():
+              if not root.is_dir():
+                  raise SystemExit(f"Expected directory is missing: {root}")
+
+              for path in sorted(root.rglob("*")):
+                  if path.is_file() and path.name.endswith(suffixes):
+                      sha256, vermagic = module_info(path)
+                      records.append({
+                          "source": source,
+                          "module": path.name,
+                          "path": path.relative_to(root).as_posix(),
+                          "sha256": sha256,
+                          "vermagic": vermagic,
+                      })
+
+          stock = [row for row in records if row["source"] != "twrp_device_tree"]
+          tree = [row for row in records if row["source"] == "twrp_device_tree"]
+
+          if not stock:
+              raise SystemExit("No kernel modules were found in the extracted stock partitions.")
+          if not tree:
+              raise SystemExit("No kernel modules were found in recovery/root/lib/modules.")
+
+          with Path("audit/module-manifest.csv").open("w", newline="", encoding="utf-8") as stream:
+              writer = csv.DictWriter(
+                  stream,
+                  fieldnames=("source", "module", "path", "sha256", "vermagic"),
+              )
+              writer.writeheader()
+              writer.writerows(records)
+
+          tree_by_name = {}
+          stock_names = set()
+          for row in tree:
+              tree_by_name.setdefault(row["module"], []).append(row)
+          for row in stock:
+              stock_names.add(row["module"])
+
+          comparison = []
+          for stock_row in stock:
+              candidates = tree_by_name.get(stock_row["module"], [])
+              if not candidates:
+                  comparison.append({
+                      "stock_partition": stock_row["source"],
+                      "module": stock_row["module"],
+                      "stock_path": stock_row["path"],
+                      "stock_sha256": stock_row["sha256"],
+                      "stock_vermagic": stock_row["vermagic"],
+                      "tree_path": "",
+                      "tree_sha256": "",
+                      "tree_vermagic": "",
+                      "result": "missing_from_device_tree",
+                  })
+                  continue
+
+              for tree_row in candidates:
+                  if stock_row["sha256"] == tree_row["sha256"]:
+                      status = "byte_identical"
+                  elif stock_row["vermagic"] and stock_row["vermagic"] == tree_row["vermagic"]:
+                      status = "same_vermagic_different_binary"
+                  else:
+                      status = "vermagic_differs"
+
+                  comparison.append({
+                      "stock_partition": stock_row["source"],
+                      "module": stock_row["module"],
+                      "stock_path": stock_row["path"],
+                      "stock_sha256": stock_row["sha256"],
+                      "stock_vermagic": stock_row["vermagic"],
+                      "tree_path": tree_row["path"],
+                      "tree_sha256": tree_row["sha256"],
+                      "tree_vermagic": tree_row["vermagic"],
+                      "result": status,
+                  })
+
+          for tree_row in tree:
+              if tree_row["module"] not in stock_names:
+                  comparison.append({
+                      "stock_partition": "",
+                      "module": tree_row["module"],
+                      "stock_path": "",
+                      "stock_sha256": "",
+                      "stock_vermagic": "",
+                      "tree_path": tree_row["path"],
+                      "tree_sha256": tree_row["sha256"],
+                      "tree_vermagic": tree_row["vermagic"],
+                      "result": "missing_from_stock_images",
+                  })
+
+          fields = (
+              "stock_partition", "module", "stock_path", "stock_sha256",
+              "stock_vermagic", "tree_path", "tree_sha256", "tree_vermagic",
+              "result",
+          )
+          with Path("audit/module-comparison.csv").open("w", newline="", encoding="utf-8") as stream:
+              writer = csv.DictWriter(stream, fieldnames=fields)
+              writer.writeheader()
+              writer.writerows(comparison)
+
+          print(f"Stock modules inventoried: {len(stock)}")
+          print(f"TWRP tree modules inventoried: {len(tree)}")
+          print(f"Comparison rows written: {len(comparison)}")
+          PY
+
+      - name: Publish reports only
+        uses: actions/upload-artifact@v7
+        with:
+          name: kl4-v510-module-audit
+          path: |
+            audit/module-manifest.csv
+            audit/module-comparison.csv
+          if-no-files-found: error
+          retention-days: 7
