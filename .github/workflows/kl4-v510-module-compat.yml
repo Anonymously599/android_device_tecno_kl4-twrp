@@ -11,9 +11,9 @@ permissions:
 
 jobs:
   audit:
-    name: Audit recovery loads against V510 stock modules
+    name: Audit recovery loads against all available V510 module sources
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - name: Check out the TWRP device tree
@@ -21,7 +21,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check out private V510 images
+      - name: Check out private V510 firmware images
         uses: actions/checkout@v7
         with:
           repository: Anonymously599/KL4-V510-Firmware
@@ -32,11 +32,12 @@ jobs:
       - name: Install EROFS and module-inspection tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes erofs-utils kmod
+          sudo apt-get install --yes erofs-utils kmod e2fsprogs
           fsck.erofs -V
           modinfo -V
+          debugfs -V
 
-      - name: Verify V510 image hashes
+      - name: Verify and extract all four V510 DLKM images
         shell: bash
         run: |
           set -euo pipefail
@@ -45,298 +46,45 @@ jobs:
           AF691D25FA1D5440A9017C513148170FF3A82D30FCD385FF65E9DE766CF5E170  vendor_dlkm_a.img
           2D2D6AB672DEB0AF2693BB024C253BBD5DFD3BA85BE7CBB3D1E96AEECC061040  vendor_dlkm_b.img
           1E9029F51B746CCA510F2A4FB232EF1C094CE653D1AB8D4214F4C7F3985E2192  system_dlkm_a.img
+          1E9029F51B746CCA510F2A4FB232EF1C094CE653D1AB8D4214F4C7F3985E2192  system_dlkm_b.img
           EOF
 
           cd firmware
           sha256sum --check "$RUNNER_TEMP/V510.sha256"
 
-      - name: Extract V510 EROFS partitions
-        shell: bash
-        run: |
-          set -euo pipefail
+          output="$RUNNER_TEMP/kl4-v510-audit/extracted"
+          mkdir -p "$output"
 
-          output="$RUNNER_TEMP/kl4-v510-audit"
-          mkdir -p "$output/extracted"
-
-          for partition in vendor_dlkm_a vendor_dlkm_b system_dlkm_a; do
-            mkdir -p "$output/extracted/$partition"
+          for partition in vendor_dlkm_a vendor_dlkm_b system_dlkm_a system_dlkm_b; do
+            mkdir -p "$output/$partition"
             fsck.erofs \
-              --extract="$output/extracted/$partition" \
-              "firmware/$partition.img"
+              --extract="$output/$partition" \
+              "$GITHUB_WORKSPACE/firmware/$partition.img"
           done
 
-      - name: Audit recovery module set and dependency closure
+      - name: Run module, built-in, dependency, and replacement-candidate audit
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p audit
+          python3 -m py_compile .github/scripts/audit_v510_modules.py
+          python3 .github/scripts/audit_v510_modules.py
 
-          python3 - <<'PY'
-          import csv
-          import hashlib
-          import os
-          import re
-          import subprocess
-          from collections import defaultdict
-          from pathlib import Path
-
-          extracted = Path(os.environ["RUNNER_TEMP"]) / "kl4-v510-audit" / "extracted"
-          roots = {
-              "vendor_dlkm_a": extracted / "vendor_dlkm_a",
-              "vendor_dlkm_b": extracted / "vendor_dlkm_b",
-              "system_dlkm_a": extracted / "system_dlkm_a",
-              "twrp_device_tree": Path("recovery/root/lib/modules"),
-          }
-          suffixes = (".ko", ".ko.xz", ".ko.gz", ".ko.zst")
-          explicit_init = Path("recovery/root/init.recovery.ums9230_KL4_go.rc")
-          recovery_load = Path("recovery/root/lib/modules/modules.load.recovery")
-          required_explicit = {
-              "kts_sync.ko",
-              "adaptive-ts.ko",
-              "omnivision_td4160.ko",
-              "chipone_icnl99xx.ko",
-          }
-
-          def sha256_file(path):
-              digest = hashlib.sha256()
-              with path.open("rb") as stream:
-                  for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                      digest.update(chunk)
-              return digest.hexdigest().upper()
-
-          def modinfo_field(path, field):
-              result = subprocess.run(
-                  ["modinfo", "-F", field, str(path)],
-                  capture_output=True,
-                  text=True,
-                  check=False,
-              )
-              if result.returncode != 0:
-                  return ""
-              return result.stdout.strip()
-
-          def module_records(source, root):
-              if not root.is_dir():
-                  raise SystemExit(f"Expected module directory is missing: {root}")
-              found = []
-              for path in sorted(root.rglob("*")):
-                  if path.is_file() and path.name.endswith(suffixes):
-                      found.append({
-                          "source": source,
-                          "module": path.name,
-                          "path": path.relative_to(root).as_posix(),
-                          "sha256": sha256_file(path),
-                          "vermagic": modinfo_field(path, "vermagic"),
-                          "depends": modinfo_field(path, "depends"),
-                          "internal_name": modinfo_field(path, "name"),
-                      })
-              return found
-
-          records = []
-          for source, root in roots.items():
-              records.extend(module_records(source, root))
-
-          by_source_name = defaultdict(list)
-          for row in records:
-              by_source_name[(row["source"], row["module"])].append(row)
-
-          stock_preferred = {}
-          for row in records:
-              if row["source"] not in ("vendor_dlkm_a", "system_dlkm_a"):
-                  continue
-              stock_preferred.setdefault(row["module"], row)
-              if row["source"] == "vendor_dlkm_a":
-                  stock_preferred[row["module"]] = row
-
-          tree_by_name = {
-              row["module"]: row
-              for row in records
-              if row["source"] == "twrp_device_tree"
-          }
-
-          if not any(row["source"] == "vendor_dlkm_a" for row in records):
-              raise SystemExit("No modules were found in V510 vendor_dlkm_a.")
-          if not tree_by_name:
-              raise SystemExit("No modules were found in the TWRP recovery module directory.")
-
-          manifest_fields = (
-              "source", "module", "path", "sha256", "vermagic", "depends", "internal_name"
-          )
-          with Path("audit/module-manifest.csv").open("w", newline="", encoding="utf-8") as stream:
-              writer = csv.DictWriter(stream, fieldnames=manifest_fields)
-              writer.writeheader()
-              writer.writerows(records)
-
-          # Compare every module that the recovery load list requests, not just the four
-          # explicit insmod commands. Also record whether it is loaded by init directly.
-          load_names = [
-              line.strip()
-              for line in recovery_load.read_text(encoding="utf-8").splitlines()
-              if line.strip() and not line.lstrip().startswith("#")
-          ]
-          if len(load_names) != len(set(load_names)):
-              raise SystemExit("modules.load.recovery contains duplicate module entries.")
-
-          init_text = explicit_init.read_text(encoding="utf-8")
-          explicit_names = {
-              Path(match).name
-              for match in re.findall(r"(?m)^\s*insmod\s+([^\s#]+)", init_text)
-          }
-          if not required_explicit.issubset(explicit_names):
-              missing = sorted(required_explicit - explicit_names)
-              raise SystemExit(f"Expected explicit init insmod commands were not found: {missing}")
-
-          load_fields = (
-              "module", "loaded_by_modules_load_recovery", "explicit_init_insmod",
-              "stock_source", "stock_path", "stock_sha256", "stock_vermagic",
-              "tree_sha256", "tree_vermagic", "result",
-          )
-          load_report = []
-          for module in sorted(set(load_names) | explicit_names):
-              tree_row = tree_by_name.get(module)
-              stock_row = stock_preferred.get(module)
-              if stock_row is None:
-                  status = "not_present_in_v510_stock"
-              elif tree_row is None:
-                  status = "missing_from_recovery_tree"
-              elif tree_row["sha256"] == stock_row["sha256"]:
-                  status = "byte_identical"
-              elif tree_row["vermagic"] and tree_row["vermagic"] == stock_row["vermagic"]:
-                  status = "same_vermagic_different_binary"
-              else:
-                  status = "vermagic_differs"
-
-              load_report.append({
-                  "module": module,
-                  "loaded_by_modules_load_recovery": str(module in load_names).lower(),
-                  "explicit_init_insmod": str(module in explicit_names).lower(),
-                  "stock_source": stock_row["source"] if stock_row else "",
-                  "stock_path": stock_row["path"] if stock_row else "",
-                  "stock_sha256": stock_row["sha256"] if stock_row else "",
-                  "stock_vermagic": stock_row["vermagic"] if stock_row else "",
-                  "tree_sha256": tree_row["sha256"] if tree_row else "",
-                  "tree_vermagic": tree_row["vermagic"] if tree_row else "",
-                  "result": status,
-              })
-
-          with Path("audit/recovery-load-audit.csv").open("w", newline="", encoding="utf-8") as stream:
-              writer = csv.DictWriter(stream, fieldnames=load_fields)
-              writer.writeheader()
-              writer.writerows(load_report)
-
-          # Verify A/B equality at the module-file level; whole partition image hashes can
-          # differ even when all contained module binaries are identical.
-          slot_names = {
-              row["module"]
-              for row in records
-              if row["source"] in ("vendor_dlkm_a", "vendor_dlkm_b")
-          }
-          slot_fields = ("module", "slot_a_sha256", "slot_b_sha256", "byte_identical")
-          with Path("audit/vendor-dlkm-slot-comparison.csv").open("w", newline="", encoding="utf-8") as stream:
-              writer = csv.DictWriter(stream, fieldnames=slot_fields)
-              writer.writeheader()
-              for module in sorted(slot_names):
-                  a = by_source_name.get(("vendor_dlkm_a", module), [])
-                  b = by_source_name.get(("vendor_dlkm_b", module), [])
-                  sha_a = a[0]["sha256"] if a else ""
-                  sha_b = b[0]["sha256"] if b else ""
-                  writer.writerow({
-                      "module": module,
-                      "slot_a_sha256": sha_a,
-                      "slot_b_sha256": sha_b,
-                      "byte_identical": str(bool(sha_a and sha_b and sha_a == sha_b)).lower(),
-                  })
-
-          # Build the transitive stock dependency closure for the four explicit init loads
-          # from vendor_dlkm_a's own modules.dep, not from the stale recovery-tree index.
-          stock_modules_dir = roots["vendor_dlkm_a"] / "lib/modules"
-          stock_dep_file = stock_modules_dir / "modules.dep"
-          dep_map = defaultdict(list)
-          if stock_dep_file.is_file():
-              for line in stock_dep_file.read_text(encoding="utf-8", errors="replace").splitlines():
-                  if ":" not in line:
-                      continue
-                  module_path, dep_paths = line.split(":", 1)
-                  module_name = Path(module_path.strip()).name
-                  dep_map[module_name] = [
-                      Path(item).name
-                      for item in dep_paths.split()
-                  ]
-
-          closure = {}
-          pending = [(name, name, 0) for name in sorted(required_explicit)]
-          while pending:
-              root_name, module, depth = pending.pop(0)
-              key = (root_name, module)
-              if key in closure:
-                  continue
-              closure[key] = depth
-              for dependency in dep_map.get(module, []):
-                  pending.append((root_name, dependency, depth + 1))
-
-          closure_fields = (
-              "root_module", "module", "depth", "stock_path", "stock_sha256",
-              "stock_vermagic", "tree_sha256", "tree_vermagic", "result",
-          )
-          with Path("audit/explicit-load-dependency-closure.csv").open("w", newline="", encoding="utf-8") as stream:
-              writer = csv.DictWriter(stream, fieldnames=closure_fields)
-              writer.writeheader()
-              for (root_name, module), depth in sorted(closure.items()):
-                  stock_row = stock_preferred.get(module)
-                  tree_row = tree_by_name.get(module)
-                  if stock_row is None:
-                      status = "dependency_missing_from_v510_vendor_dlkm"
-                  elif tree_row is None:
-                      status = "dependency_missing_from_recovery_tree"
-                  elif tree_row["sha256"] == stock_row["sha256"]:
-                      status = "byte_identical"
-                  elif tree_row["vermagic"] and tree_row["vermagic"] == stock_row["vermagic"]:
-                      status = "same_vermagic_different_binary"
-                  else:
-                      status = "vermagic_differs"
-                  writer.writerow({
-                      "root_module": root_name,
-                      "module": module,
-                      "depth": depth,
-                      "stock_path": stock_row["path"] if stock_row else "",
-                      "stock_sha256": stock_row["sha256"] if stock_row else "",
-                      "stock_vermagic": stock_row["vermagic"] if stock_row else "",
-                      "tree_sha256": tree_row["sha256"] if tree_row else "",
-                      "tree_vermagic": tree_row["vermagic"] if tree_row else "",
-                      "result": status,
-                  })
-
-          layout_lines = []
-          for source in ("vendor_dlkm_a", "vendor_dlkm_b", "system_dlkm_a"):
-              module_dir = roots[source] / "lib/modules"
-              layout_lines.append(f"[{source}]")
-              if not module_dir.is_dir():
-                  layout_lines.append("lib/modules: MISSING")
-                  continue
-              files = sorted(path.name for path in module_dir.iterdir() if path.is_file())
-              for filename in files:
-                  layout_lines.append(filename)
-          Path("audit/stock-module-layout.txt").write_text("\n".join(layout_lines) + "\n", encoding="utf-8")
-
-          print(f"Recovery modules.load.recovery entries: {len(load_names)}")
-          print(f"Explicit init insmod targets: {len(explicit_names)}")
-          print(f"V510 vendor_dlkm_a modules: {len(by_source_name.keys())}")
-          print(f"Recovery module files: {len(tree_by_name)}")
-          print(f"Explicit-load dependency closure rows: {len(closure)}")
-          for row in load_report:
-              if row["explicit_init_insmod"]:
-                  print(f"EXPLICIT {row['module']}: {row['result']} ({row['tree_vermagic']} -> {row['stock_vermagic']})")
-          PY
-
-      - name: Publish compatibility reports
+      - name: Publish expanded compatibility reports
         uses: actions/upload-artifact@v7
         with:
-          name: kl4-v510-recovery-module-compatibility
+          name: kl4-v510-recovery-module-compatibility-expanded
           path: |
+            audit/audit-summary.md
+            audit/firmware-coverage.csv
+            audit/firmware-image-inventory.csv
             audit/module-manifest.csv
+            audit/builtin-module-manifest.csv
             audit/recovery-load-audit.csv
+            audit/replacement-manifest.csv
+            audit/unresolved-module-review.csv
             audit/vendor-dlkm-slot-comparison.csv
             audit/explicit-load-dependency-closure.csv
+            audit/load-mechanism-audit.csv
             audit/stock-module-layout.txt
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
