@@ -206,7 +206,7 @@ def main():
     load_keys={key(n) for n in load_names}
     explicit_keys={key(n) for n in explicit}
     names_by_key=defaultdict(set)
-    for name in load_names|set() if False else load_names: names_by_key[key(name)].add(name)
+    for name in load_names: names_by_key[key(name)].add(name)
     for name in explicit: names_by_key[key(name)].add(name)
 
     audit_rows=[]
