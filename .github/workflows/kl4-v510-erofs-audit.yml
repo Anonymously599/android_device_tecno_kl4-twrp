@@ -2,6 +2,11 @@ name: KL4 V510 EROFS module audit
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/kl4-v510-erofs-audit.yml
 
 permissions:
   contents: read
@@ -206,6 +211,327 @@ jobs:
           print(f"Comparison rows written: {len(comparison)}")
           PY
 
+      - name: Capture imported and exported symbol CRCs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p audit
+
+          python3 - <<'PY'
+          import csv
+          import hashlib
+          import re
+          import subprocess
+          from collections import defaultdict
+          from pathlib import Path
+
+          extracted = Path(__import__("os").environ["RUNNER_TEMP"]) / "kl4-v510-audit" / "extracted"
+          roots = {
+              "stock_vendor_dlkm_a": extracted / "vendor_dlkm_a",
+              "stock_system_dlkm_a": extracted / "system_dlkm_a",
+              "twrp_device_tree": Path("recovery/root/lib/modules"),
+          }
+          stock_vendor_b = extracted / "vendor_dlkm_b"
+          module_suffixes = (".ko", ".ko.xz", ".ko.gz", ".ko.zst")
+          crc_rows = []
+          error_rows = []
+          module_rows = []
+          module_maps = defaultdict(lambda: {"imports": {}, "exports": {}, "vermagic": ""})
+
+          def find_modules(root):
+              return {
+                  p.name: p for p in sorted(root.rglob("*"))
+                  if p.is_file() and p.name.endswith(module_suffixes)
+              }
+
+          def sha256(path):
+              h = hashlib.sha256()
+              with path.open("rb") as stream:
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest().upper()
+
+          def run_modprobe(option, path):
+              return subprocess.run(
+                  ["modprobe", option, str(path)],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+
+          # Confirm that the vendor DLKM module payload is identical between slots.
+          a_modules = find_modules(roots["stock_vendor_dlkm_a"])
+          b_modules = find_modules(stock_vendor_b)
+          if set(a_modules) != set(b_modules):
+              raise SystemExit(
+                  "vendor_dlkm A/B module filename sets differ; refusing to treat A as representative."
+              )
+
+          parity_rows = []
+          for name in sorted(a_modules):
+              hash_a = sha256(a_modules[name])
+              hash_b = sha256(b_modules[name])
+              identical = hash_a == hash_b
+              parity_rows.append({
+                  "module": name,
+                  "vendor_dlkm_a_sha256": hash_a,
+                  "vendor_dlkm_b_sha256": hash_b,
+                  "byte_identical": str(identical).lower(),
+              })
+              if not identical:
+                  raise SystemExit(
+                      f"vendor_dlkm A/B module differs: {name} ({hash_a} != {hash_b})"
+                  )
+
+          with Path("audit/vendor-dlkm-slot-parity.csv").open("w", newline="", encoding="utf-8") as stream:
+              writer = csv.DictWriter(
+                  stream,
+                  fieldnames=("module", "vendor_dlkm_a_sha256", "vendor_dlkm_b_sha256", "byte_identical"),
+              )
+              writer.writeheader()
+              writer.writerows(parity_rows)
+
+          # Capture imports and exports separately. The first are a module's
+          # required symbol CRCs; the second are CRCs for symbols it provides.
+          for source, root in roots.items():
+              if not root.is_dir():
+                  raise SystemExit(f"Expected directory is missing: {root}")
+
+              modules = find_modules(root)
+              for name, path in modules.items():
+                  vm = subprocess.run(
+                      ["modinfo", "-F", "vermagic", str(path)],
+                      capture_output=True,
+                      text=True,
+                      check=False,
+                  ).stdout.strip()
+
+                  record = {
+                      "source": source,
+                      "module": name,
+                      "path": path.relative_to(root).as_posix(),
+                      "vermagic": vm,
+                      "sha256": sha256(path),
+                  }
+                  module_rows.append(record)
+                  module_maps[(source, name)]["vermagic"] = vm
+
+                  for kind, option in (
+                      ("imports", "--dump-modversions"),
+                      ("exports", "--show-exports"),
+                  ):
+                      result = run_modprobe(option, path)
+                      if result.returncode != 0:
+                          error_rows.append({
+                              "source": source,
+                              "module": name,
+                              "kind": kind,
+                              "returncode": result.returncode,
+                              "stderr": result.stderr.strip(),
+                          })
+                          continue
+
+                      for line_number, line in enumerate(result.stdout.splitlines(), 1):
+                          match = re.match(r"^\s*(0x[0-9a-fA-F]+)\s+(\S+)\s*$", line)
+                          if not match:
+                              error_rows.append({
+                                  "source": source,
+                                  "module": name,
+                                  "kind": kind,
+                                  "returncode": 0,
+                                  "stderr": f"Unparsed output line {line_number}: {line}",
+                              })
+                              continue
+
+                          crc, symbol = match.groups()
+                          crc = crc.lower()
+                          crc_rows.append({
+                              "source": source,
+                              "module": name,
+                              "path": path.relative_to(root).as_posix(),
+                              "kind": kind,
+                              "symbol": symbol,
+                              "crc": crc,
+                          })
+                          module_maps[(source, name)][kind][symbol] = crc
+
+          with Path("audit/module-symbol-crcs.csv").open("w", newline="", encoding="utf-8") as stream:
+              fields = ("source", "module", "path", "kind", "symbol", "crc")
+              writer = csv.DictWriter(stream, fieldnames=fields)
+              writer.writeheader()
+              writer.writerows(crc_rows)
+
+          with Path("audit/crc-extraction-errors.csv").open("w", newline="", encoding="utf-8") as stream:
+              fields = ("source", "module", "kind", "returncode", "stderr")
+              writer = csv.DictWriter(stream, fieldnames=fields)
+              writer.writeheader()
+              writer.writerows(error_rows)
+
+          # Compare each stock module variant with the same-named TWRP module.
+          # This intentionally keeps vendor_dlkm and system_dlkm variants distinct.
+          tree_root = roots["twrp_device_tree"]
+          tree_names = set(find_modules(tree_root))
+          stock_sources = ("stock_vendor_dlkm_a", "stock_system_dlkm_a")
+          comparison_rows = []
+
+          def compare_crc_maps(stock_map, tree_map):
+              stock_symbols = set(stock_map)
+              tree_symbols = set(tree_map)
+              common = stock_symbols & tree_symbols
+              matching = sum(stock_map[s] == tree_map[s] for s in common)
+              differing = len(common) - matching
+              return {
+                  "common": len(common),
+                  "matching": matching,
+                  "differing": differing,
+                  "stock_only": len(stock_symbols - tree_symbols),
+                  "tree_only": len(tree_symbols - stock_symbols),
+              }
+
+          for source in stock_sources:
+              for name in sorted(find_modules(roots[source])):
+                  key_stock = (source, name)
+                  key_tree = ("twrp_device_tree", name)
+                  stock_record = next(r for r in module_rows if r["source"] == source and r["module"] == name)
+                  tree_record = next((r for r in module_rows if r["source"] == "twrp_device_tree" and r["module"] == name), None)
+
+                  if tree_record is None:
+                      comparison_rows.append({
+                          "stock_source": source,
+                          "module": name,
+                          "stock_vermagic": stock_record["vermagic"],
+                          "tree_vermagic": "",
+                          "stock_imports": len(module_maps[key_stock]["imports"]),
+                          "tree_imports": 0,
+                          "common_import_symbols": 0,
+                          "matching_import_crcs": 0,
+                          "differing_import_crcs": 0,
+                          "stock_only_import_symbols": len(module_maps[key_stock]["imports"]),
+                          "tree_only_import_symbols": 0,
+                          "stock_exports": len(module_maps[key_stock]["exports"]),
+                          "tree_exports": 0,
+                          "common_export_symbols": 0,
+                          "matching_export_crcs": 0,
+                          "differing_export_crcs": 0,
+                          "stock_only_export_symbols": len(module_maps[key_stock]["exports"]),
+                          "tree_only_export_symbols": 0,
+                          "result": "module_missing_from_twrp_tree",
+                      })
+                      continue
+
+                  imports = compare_crc_maps(
+                      module_maps[key_stock]["imports"],
+                      module_maps[key_tree]["imports"],
+                  )
+                  exports = compare_crc_maps(
+                      module_maps[key_stock]["exports"],
+                      module_maps[key_tree]["exports"],
+                  )
+
+                  if imports["common"] == 0:
+                      result = "no_common_imported_symbols"
+                  elif imports["differing"] > 0:
+                      result = "import_crc_mismatches_present"
+                  elif imports["stock_only"] == 0 and imports["tree_only"] == 0:
+                      result = "all_import_crcs_match"
+                  else:
+                      result = "common_import_crcs_match_symbol_sets_differ"
+
+                  comparison_rows.append({
+                      "stock_source": source,
+                      "module": name,
+                      "stock_vermagic": stock_record["vermagic"],
+                      "tree_vermagic": tree_record["vermagic"],
+                      "stock_imports": len(module_maps[key_stock]["imports"]),
+                      "tree_imports": len(module_maps[key_tree]["imports"]),
+                      "common_import_symbols": imports["common"],
+                      "matching_import_crcs": imports["matching"],
+                      "differing_import_crcs": imports["differing"],
+                      "stock_only_import_symbols": imports["stock_only"],
+                      "tree_only_import_symbols": imports["tree_only"],
+                      "stock_exports": len(module_maps[key_stock]["exports"]),
+                      "tree_exports": len(module_maps[key_tree]["exports"]),
+                      "common_export_symbols": exports["common"],
+                      "matching_export_crcs": exports["matching"],
+                      "differing_export_crcs": exports["differing"],
+                      "stock_only_export_symbols": exports["stock_only"],
+                      "tree_only_export_symbols": exports["tree_only"],
+                      "result": result,
+                  })
+
+          comparison_fields = (
+              "stock_source", "module", "stock_vermagic", "tree_vermagic",
+              "stock_imports", "tree_imports", "common_import_symbols",
+              "matching_import_crcs", "differing_import_crcs",
+              "stock_only_import_symbols", "tree_only_import_symbols",
+              "stock_exports", "tree_exports", "common_export_symbols",
+              "matching_export_crcs", "differing_export_crcs",
+              "stock_only_export_symbols", "tree_only_export_symbols", "result",
+          )
+          with Path("audit/module-crc-comparison.csv").open("w", newline="", encoding="utf-8") as stream:
+              writer = csv.DictWriter(stream, fieldnames=comparison_fields)
+              writer.writeheader()
+              writer.writerows(comparison_rows)
+
+          # Check imports against the exports of modules in the same collection.
+          # Imports not found in scanned module exports may be provided by vmlinux
+          # or by modules outside these DLKM/recovery module directories.
+          provider_rows = []
+          for source in ("stock_vendor_dlkm_a", "stock_system_dlkm_a", "twrp_device_tree"):
+              exported = defaultdict(set)
+              for (module_source, module_name), data in module_maps.items():
+                  if module_source == source:
+                      for symbol, crc in data["exports"].items():
+                          exported[symbol].add(crc)
+
+              for (module_source, module_name), data in module_maps.items():
+                  if module_source != source:
+                      continue
+                  for symbol, required_crc in data["imports"].items():
+                      candidates = exported.get(symbol, set())
+                      if not candidates:
+                          status = "not_exported_by_scanned_modules"
+                      elif required_crc in candidates:
+                          status = "matched_scanned_module_export"
+                      else:
+                          status = "crc_differs_from_scanned_module_export"
+
+                      provider_rows.append({
+                          "source": source,
+                          "consumer_module": module_name,
+                          "symbol": symbol,
+                          "required_crc": required_crc,
+                          "candidate_export_crcs": ";".join(sorted(candidates)),
+                          "status": status,
+                      })
+
+          with Path("audit/module-provider-crc-check.csv").open("w", newline="", encoding="utf-8") as stream:
+              fields = ("source", "consumer_module", "symbol", "required_crc", "candidate_export_crcs", "status")
+              writer = csv.DictWriter(stream, fieldnames=fields)
+              writer.writeheader()
+              writer.writerows(provider_rows)
+
+          import_rows = [r for r in crc_rows if r["kind"] == "imports"]
+          export_rows = [r for r in crc_rows if r["kind"] == "exports"]
+          if not import_rows:
+              raise SystemExit("No imported symbol CRCs were extracted; expected CONFIG_MODVERSIONS data.")
+
+          print(f"Modules inspected: {len(module_rows)}")
+          print(f"Vendor DLKM A/B module binaries identical: {len(parity_rows)}/{len(parity_rows)}")
+          print(f"Imported symbol CRC entries: {len(import_rows)}")
+          print(f"Exported symbol CRC entries: {len(export_rows)}")
+          print(f"Module-to-module CRC comparison rows: {len(comparison_rows)}")
+          print(f"CRC extraction/parsing issues: {len(error_rows)}")
+
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+              summary.write("## Symbol CRC audit\n\n")
+              summary.write(f"- Modules inspected: {len(module_rows)}\n")
+              summary.write(f"- Vendor DLKM A/B module payloads identical: {len(parity_rows)}/{len(parity_rows)}\n")
+              summary.write(f"- Imported symbol CRC entries: {len(import_rows)}\n")
+              summary.write(f"- Exported symbol CRC entries: {len(export_rows)}\n")
+              summary.write(f"- CRC extraction/parsing issues: {len(error_rows)}\n")
+          PY
+
       - name: Publish reports only
         uses: actions/upload-artifact@v7
         with:
@@ -213,5 +539,10 @@ jobs:
           path: |
             audit/module-manifest.csv
             audit/module-comparison.csv
+            audit/module-symbol-crcs.csv
+            audit/module-crc-comparison.csv
+            audit/module-provider-crc-check.csv
+            audit/vendor-dlkm-slot-parity.csv
+            audit/crc-extraction-errors.csv
           if-no-files-found: error
           retention-days: 7
