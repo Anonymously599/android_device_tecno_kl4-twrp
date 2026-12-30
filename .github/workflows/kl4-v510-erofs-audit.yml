@@ -50,6 +50,7 @@ jobs:
           AF691D25FA1D5440A9017C513148170FF3A82D30FCD385FF65E9DE766CF5E170  vendor_dlkm_a.img
           2D2D6AB672DEB0AF2693BB024C253BBD5DFD3BA85BE7CBB3D1E96AEECC061040  vendor_dlkm_b.img
           1E9029F51B746CCA510F2A4FB232EF1C094CE653D1AB8D4214F4C7F3985E2192  system_dlkm_a.img
+          1E9029F51B746CCA510F2A4FB232EF1C094CE653D1AB8D4214F4C7F3985E2192  system_dlkm_b.img
           EOF
 
           cd firmware
@@ -236,6 +237,7 @@ jobs:
           module_suffixes = (".ko", ".ko.xz", ".ko.gz", ".ko.zst")
           crc_rows = []
           error_rows = []
+          no_export_rows = []
           module_rows = []
           module_maps = defaultdict(lambda: {"imports": {}, "exports": {}, "vermagic": ""})
 
@@ -323,13 +325,21 @@ jobs:
                   ):
                       result = run_modprobe(option, path)
                       if result.returncode != 0:
-                          error_rows.append({
-                              "source": source,
-                              "module": name,
-                              "kind": kind,
-                              "returncode": result.returncode,
-                              "stderr": result.stderr.strip(),
-                          })
+                          if kind == "exports" and "No data available" in result.stderr:
+                              no_export_rows.append({
+                                  "source": source,
+                                  "module": name,
+                                  "path": path.relative_to(root).as_posix(),
+                                  "reason": "module has no exported-symbol table",
+                              })
+                          else:
+                              error_rows.append({
+                                  "source": source,
+                                  "module": name,
+                                  "kind": kind,
+                                  "returncode": result.returncode,
+                                  "stderr": result.stderr.strip(),
+                              })
                           continue
 
                       for line_number, line in enumerate(result.stdout.splitlines(), 1):
@@ -367,6 +377,74 @@ jobs:
               writer = csv.DictWriter(stream, fieldnames=fields)
               writer.writeheader()
               writer.writerows(error_rows)
+
+          with Path("audit/modules-without-exports.csv").open("w", newline="", encoding="utf-8") as stream:
+              fields = ("source", "module", "path", "reason")
+              writer = csv.DictWriter(stream, fieldnames=fields)
+              writer.writeheader()
+              writer.writerows(no_export_rows)
+
+          layout_rows = []
+          for record in module_rows:
+              key = (record["source"], record["module"])
+              layout_crc = module_maps[key]["imports"].get("module_layout", "")
+              version_parts = record["vermagic"].split(" ", 1)
+              layout_rows.append({
+                  "source": record["source"],
+                  "module": record["module"],
+                  "path": record["path"],
+                  "vermagic_release_token": version_parts[0] if version_parts else "",
+                  "vermagic_flags": version_parts[1] if len(version_parts) > 1 else "",
+                  "module_layout_crc": layout_crc,
+              })
+
+          with Path("audit/module-layout-crcs.csv").open("w", newline="", encoding="utf-8") as stream:
+              fields = (
+                  "source", "module", "path", "vermagic_release_token",
+                  "vermagic_flags", "module_layout_crc",
+              )
+              writer = csv.DictWriter(stream, fieldnames=fields)
+              writer.writeheader()
+              writer.writerows(layout_rows)
+
+          # Compare aggregate imported/exported CRC sets by symbol name.
+          aggregate_rows = []
+          for kind in ("imports", "exports"):
+              stock_symbols = defaultdict(set)
+              tree_symbols = defaultdict(set)
+              for row in crc_rows:
+                  if row["kind"] != kind:
+                      continue
+                  if row["source"].startswith("stock_"):
+                      stock_symbols[row["symbol"]].add(row["crc"])
+                  elif row["source"] == "twrp_device_tree":
+                      tree_symbols[row["symbol"]].add(row["crc"])
+
+              stock_names = set(stock_symbols)
+              tree_names = set(tree_symbols)
+              common_names = stock_names & tree_names
+              exact_sets = sum(stock_symbols[name] == tree_symbols[name] for name in common_names)
+              differing_sets = len(common_names) - exact_sets
+              aggregate_rows.append({
+                  "kind": kind,
+                  "stock_unique_symbols": len(stock_names),
+                  "twrp_unique_symbols": len(tree_names),
+                  "common_symbols": len(common_names),
+                  "identical_crc_sets": exact_sets,
+                  "differing_crc_sets": differing_sets,
+                  "stock_only_symbols": len(stock_names - tree_names),
+                  "twrp_only_symbols": len(tree_names - stock_names),
+              })
+
+          with Path("audit/aggregate-symbol-crc-summary.csv").open("w", newline="", encoding="utf-8") as stream:
+              fields = (
+                  "kind", "stock_unique_symbols", "twrp_unique_symbols",
+                  "common_symbols", "identical_crc_sets", "differing_crc_sets",
+                  "stock_only_symbols", "twrp_only_symbols",
+              )
+              writer = csv.DictWriter(stream, fieldnames=fields)
+              writer.writeheader()
+              writer.writerows(aggregate_rows)
 
           # Compare each stock module variant with the same-named TWRP module.
           # This intentionally keeps vendor_dlkm and system_dlkm variants distinct.
@@ -528,6 +606,13 @@ jobs:
           print(f"Exported symbol CRC entries: {len(export_rows)}")
           print(f"Module-to-module CRC comparison rows: {len(comparison_rows)}")
           print(f"CRC extraction/parsing issues: {len(error_rows)}")
+          print(f"Modules with no exported-symbol table: {len(no_export_rows)}")
+          for row in aggregate_rows:
+              print(
+                  f"{row['kind']} aggregate: "
+                  f"{row['identical_crc_sets']}/{row['common_symbols']} common symbol CRC sets identical; "
+                  f"{row['differing_crc_sets']} differ"
+              )
 
           with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
               summary.write("## Symbol CRC audit\n\n")
@@ -535,7 +620,13 @@ jobs:
               summary.write(f"- Vendor DLKM A/B module payloads identical: {len(parity_rows)}/{len(parity_rows)}\n")
               summary.write(f"- Imported symbol CRC entries: {len(import_rows)}\n")
               summary.write(f"- Exported symbol CRC entries: {len(export_rows)}\n")
-              summary.write(f"- CRC extraction/parsing issues: {len(error_rows)}\n")
+              summary.write(f"- Modules without exported-symbol tables: {len(no_export_rows)}\n")
+              summary.write(f"- Actual CRC extraction/parsing issues: {len(error_rows)}\n")
+              for row in aggregate_rows:
+                  summary.write(
+                      f"- {row['kind']}: {row['identical_crc_sets']}/{row['common_symbols']} "
+                      f"common symbol CRC sets identical; {row['differing_crc_sets']} differ\n"
+                  )
           PY
 
       - name: Publish reports only
@@ -549,6 +640,9 @@ jobs:
             audit/module-crc-comparison.csv
             audit/module-provider-crc-check.csv
             audit/vendor-dlkm-slot-parity.csv
+            audit/module-layout-crcs.csv
+            audit/aggregate-symbol-crc-summary.csv
+            audit/modules-without-exports.csv
             audit/crc-extraction-errors.csv
           if-no-files-found: error
           retention-days: 7
