@@ -220,6 +220,7 @@ jobs:
           python3 - <<'PY'
           import csv
           import hashlib
+          import os
           import re
           import subprocess
           from collections import defaultdict
@@ -478,9 +479,14 @@ jobs:
           # or by modules outside these DLKM/recovery module directories.
           provider_rows = []
           for source in ("stock_vendor_dlkm_a", "stock_system_dlkm_a", "twrp_device_tree"):
+              provider_sources = (
+                  ("stock_vendor_dlkm_a", "stock_system_dlkm_a")
+                  if source.startswith("stock_")
+                  else ("twrp_device_tree",)
+              )
               exported = defaultdict(set)
               for (module_source, module_name), data in module_maps.items():
-                  if module_source == source:
+                  if module_source in provider_sources:
                       for symbol, crc in data["exports"].items():
                           exported[symbol].add(crc)
 
